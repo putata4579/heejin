@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>고혈압 발병 확률 예측기</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width:800px; margin:30px auto; padding:0 16px; color:#222; }
+    h1 { margin-bottom:8px; }
+    .card { border:1px solid #e0e0e0; border-radius:8px; padding:18px; box-shadow: 0 2px 6px rgba(0,0,0,0.03); }
+    label { display:block; margin-top:12px; font-weight:600; }
+    select,input { width:100%; padding:8px; margin-top:6px; border-radius:6px; border:1px solid #ccc; box-sizing:border-box; }
+    button { margin-top:14px; padding:10px 16px; border-radius:8px; border:none; background:#0066cc; color:white; font-weight:700; cursor:pointer; }
+    #result { margin-top:16px; font-size:1.1rem; }
+    .small { font-size:0.9rem; color:#555; margin-top:8px; }
+    footer { margin-top:24px; color:#666; font-size:0.85rem; }
+    pre { background:#f7f7f7; padding:10px; border-radius:6px; overflow:auto; }
+  </style>
+</head>
+<body>
+  <h1>고혈압 발병 확률 예측기 (로지스틱 회귀)</h1>
+  <div class="card">
+    <p class="small">설명: 아래 입력값을 넣고 예측하기를 누르면, 로지스틱 회귀 모델(계수 필요)에 따라 고혈압 발병 확률을 계산합니다. <b>※ 반드시 R에서 추출한 실제 모델 계수로 modelSpec을 교체</b>하세요.</p>
+
+    <!-- ========== 모델 스펙: R에서 추출한 JSON으로 교체하세요 ========== -->
+    <script>
+      /* 예시 modelSpec (반드시 실제 모델에서 추출한 값으로 교체)
+         구조:
+         {
+           intercept: number,
+           numeric: { income: number },   // 연속형 변수 계수
+           categorical: {
+             age_group: { reference: "20대", coefs: { "30대": beta, "40대": beta, ... } },
+             education: { reference: "1", coefs: { "2": beta, "3": beta, ... } },
+             occupation: { reference: "A", coefs: { "B": beta, ... } },
+             residence: { reference: "1", coefs: { "2": beta, ... } }
+           }
+         }
+      */
+      const modelSpec = {
+        intercept: -3.2,   // 예시
+        numeric: { income: -0.0012 }, // 예시
+        categorical: {
+          age_group: { reference: "20대", coefs: { "30대": 0.6, "40대": 1.1, "50대": 1.9, "60대": 2.6, "70대 이상": 3.0 } },
+          education: { reference: "1", coefs: { "2": 0.05, "3": 0.12, "4": 0.20 } },
+          occupation: { reference: "1", coefs: { "2": 0.08, "3": -0.04 } },
+          residence: { reference: "1", coefs: { "2": 0.15, "3": -0.02 } }
+        }
+      };
+    </script>
+    <!-- ============================================================== -->
+
+    <!-- 입력 폼 -->
+    <label for="age_group">연령대</label>
+    <select id="age_group"></select>
+
+    <label for="education">교육수준 (원 데이터의 수준 코드)</label>
+    <select id="education"></select>
+
+    <label for="occupation">직업 (원 데이터의 수준 코드)</label>
+    <select id="occupation"></select>
+
+    <label for="income">소득 (숫자 입력)</label>
+    <input id="income" type="number" value="300" />
+
+    <label for="residence">주거형태 (코드)</label>
+    <select id="residence"></select>
+
+    <button id="predictBtn">예측하기</button>
+
+    <div id="result"></div>
+    <div class="small">참고: 모델의 정확도(ROC, AUC 등)는 R에서 확인하세요. 이 페이지는 모델의 계수를 이용해 단순히 확률을 계산합니다.</div>
+
+    <hr>
+    <h3>R에서 계수(및 레벨)를 추출하는 방법</h3>
+    <p class="small">아래 R 코드를 실행하면 모델의 intercept와 계수, 범주형 변수의 레벨 및 기준(reference)을 JSON으로 만들어줍니다. 그 JSON을 위 modelSpec 변수에 붙여넣으세요.</p>
+    <pre>
+# R 스크립트 (복사해서 R에서 실행)
+library(jsonlite)
+
+# model 은 이미 glm 으로 적합되어 있어야 함
+# 예시: model <- glm(hypertension ~ age_group + education + occupation + income + residence, data=data_clean, family=binomial())
+
+coefs <- coef(model)           # 계수(named vector)
+conf_lvls <- lapply(data_clean[, c("age_group","education","occupation","residence")], levels)
+
+# numeric 계수(예: income)
+numeric_vars <- c("income")  # 필요시 수정
+numeric_coefs <- setNames(as.list(coefs[numeric_vars]), numeric_vars)
+
+# 범주형 계수 구조 만들기 (R의 treatment contrasts 가 기준(reference)을 제외하고 계수 생성)
+cat_vars <- c("age_group","education","occupation","residence")
+cat_spec <- list()
+for(v in cat_vars){
+  lvls <- levels(data_clean[[v]])
+  # 기준은 R에서 자동으로 lvls[1] (기본) 인 경우가 많음 — 모델링시 contrasts 확인할 것
+  ref <- lvls[1]
+  # 모델 내에 있는 계수 이름은 "vLEVEL"
+  coef_name_prefix <- paste0(v)
+  coefs_for_v <- list()
+  for(l in lvls){
+    name_in_coef <- paste0(v, l)
+    if(name_in_coef %in% names(coefs)){
+      coefs_for_v[[l]] <- unname(coefs[name_in_coef])
+    }
+  }
+  # 제거: ref 에 대한 coef는 없음 (0)
+  cat_spec[[v]] <- list(reference = ref, coefs = coefs_for_v)
+}
+
+model_json <- list(
+  intercept = unname(coefs["(Intercept)"]),
+  numeric = numeric_coefs,
+  categorical = cat_spec
+)
+
+cat(toJSON(model_json, pretty=TRUE, auto_unbox=TRUE))
+    </pre>
+
+    <hr>
+    <h3>주의사항 / 팁</h3>
+    <ul class="small">
+      <li>R에서 범주형 변수의 기준(reference)이 무엇인지 반드시 확인하세요(기본: factor의 첫 수준). JS에서는 그 수준을 reference로 두고 다른 수준의 계수만 더합니다.</li>
+      <li>연속형 변수(예: income)는 스케일링(정규화)을 모델링할 때 사용했다면 JS에서도 동일한 변환을 적용해야 합니다.</li>
+      <li>모델을 변경하면 꼭 modelSpec을 업데이트하세요.</li>
+    </ul>
+
+  </div>
+
+  <footer>
+    <p>만들어준 HTML이 잘 작동하면 원하면 내가 modelSpec JSON을 R로부터 자동으로 추출하는 더 정교한 스크립트(파일로 저장)나, GitHub Pages 배포 절차 스크린샷까지 만들어줄게.</p>
+  </footer>
+
+  <script>
+    // ---------- UI 초기화 ----------
+    function populateSelect(id, options, includeBlank=false){
+      const sel = document.getElementById(id);
+      sel.innerHTML = "";
+      if(includeBlank){ sel.appendChild(new Option("선택","")); }
+      for(const opt of options){
+        sel.appendChild(new Option(opt, opt));
+      }
+    }
+
+    // 모델 스펙으로부터 선택지 자동 생성 (범주형 변수의 reference + 계수들)
+    function getLevelsFromModel(modelSpec){
+      const levels = {};
+      for(const varName of Object.keys(modelSpec.categorical)){
+        const ref = modelSpec.categorical[varName].reference;
+        const coefs = modelSpec.categorical[varName].coefs;
+        // levels: reference + keys of coefs
+        const arr = [ref, ...Object.keys(coefs).filter(x=>x!==ref)];
+        // 중복 제거 (안정성)
+        levels[varName] = Array.from(new Set(arr));
+      }
+      return levels;
+    }
+
+    // 페이지로드 시 옵션 채우기
+    (function init(){
+      try{
+        const levels = getLevelsFromModel(modelSpec);
+        populateSelect("age_group", levels.age_group);
+        populateSelect("education", levels.education);
+        populateSelect("occupation", levels.occupation);
+        populateSelect("residence", levels.residence);
+      }catch(e){
+        console.error("modelSpec 문제: ", e);
+        // 기본값
+        populateSelect("age_group", ["20대","30대","40대","50대","60대","70대 이상"]);
+        populateSelect("education", ["1","2","3","4"]);
+        populateSelect("occupation", ["1","2","3"]);
+        populateSelect("residence", ["1","2","3"]);
+      }
+    })();
+
+    // logistic 함수
+    function logistic(z){ return 1 / (1 + Math.exp(-z)); }
+
+    // 예측 함수: 입력값 -> 선형예측자 -> 확률
+    function predictFromSpec(spec, input){
+      // input: { age_group, education, occupation, income, residence }
+      let z = spec.intercept || 0;
+      // numeric
+      if(spec.numeric && spec.numeric.income !== undefined){
+        const beta = spec.numeric.income;
+        const x = Number(input.income) || 0;
+        z += beta * x;
+      }
+      // categorical
+      for(const varName of Object.keys(spec.categorical)){
+        const ref = spec.categorical[varName].reference;
+        const coefs = spec.categorical[varName].coefs || {};
+        const val = input[varName];
+        if(val === undefined) continue;
+        if(val === ref) {
+          // no addition
+        } else {
+          // if coef for that level exists, add it
+          if(coefs[val] !== undefined){
+            z += coefs[val];
+          } else {
+            // 안전 처리: 계수가 없으면 0
+            console.warn(`No coef for ${varName}=${val} in modelSpec; treated as 0`);
+          }
+        }
+      }
+      return logistic(z);
+    }
+
+    // 이벤트
+    document.getElementById("predictBtn").addEventListener("click", function(){
+      const input = {
+        age_group: document.getElementById("age_group").value,
+        education: document.getElementById("education").value,
+        occupation: document.getElementById("occupation").value,
+        income: document.getElementById("income").value,
+        residence: document.getElementById("residence").value
+      };
+      const prob = predictFromSpec(modelSpec, input);
+      const pct = (prob * 100).toFixed(1);
+      document.getElementById("result").innerHTML = `<strong>예측 확률: ${pct}%</strong><br><span class="small"> (선형예측값 z = ${ (Math.log(prob/(1-prob))).toFixed(3) })</span>`;
+    });
+  </script>
+</body>
+</html>
